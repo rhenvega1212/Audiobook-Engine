@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -62,7 +63,17 @@ export function LoginForm({ authError }: { authError?: boolean }) {
       </div>
 
       <div>
-        <Label htmlFor="password">Password</Label>
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <Label htmlFor="password" className="mb-0">
+            Password
+          </Label>
+          <Link
+            href="/login/forgot"
+            className="text-xs text-teal underline-offset-2 hover:underline"
+          >
+            Forgot password?
+          </Link>
+        </div>
         <Input
           id="password"
           type="password"
@@ -78,7 +89,8 @@ export function LoginForm({ authError }: { authError?: boolean }) {
       </Button>
 
       <p className="text-center text-xs text-slate">
-        Accounts are created by an admin. Contact Rhen if you need access.
+        Accounts are created by an admin. Use Forgot password if you need a
+        reset, or contact your admin for access.
       </p>
     </form>
   );

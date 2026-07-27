@@ -58,9 +58,11 @@ export async function updateSession(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
   const isAuthRoute =
     pathname.startsWith("/login") || pathname.startsWith("/auth");
+  const isPublicLegalRoute =
+    pathname === "/terms" || pathname === "/privacy";
   const isAdminRoute = pathname.startsWith("/admin");
 
-  if (!user && !isAuthRoute) {
+  if (!user && !isAuthRoute && !isPublicLegalRoute) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     return NextResponse.redirect(url);
@@ -69,7 +71,11 @@ export async function updateSession(request: NextRequest) {
   if (user) {
     const home = getHomePathForEmail(user.email);
 
-    if (pathname === "/login" || pathname === "/") {
+    if (
+      pathname === "/login" ||
+      pathname.startsWith("/login/") ||
+      pathname === "/"
+    ) {
       const url = request.nextUrl.clone();
       url.pathname = home;
       return NextResponse.redirect(url);

@@ -6,8 +6,12 @@
 2. Under **Authentication → Providers**, enable **Email** and disable **Confirm email** if you want instant login for invited users (optional).
 3. Under **Authentication → URL configuration**, set:
    - **Site URL**: `http://localhost:3000` (dev) and your Vercel URL (prod)
-   - **Redirect URLs**: `http://localhost:3000/auth/callback`, `https://your-app.vercel.app/auth/callback`
+   - **Redirect URLs**:
+     - `http://localhost:3000/auth/callback`
+     - `https://your-app.vercel.app/auth/callback`
+     - (Password recovery uses the same callback with `?next=/auth/update-password` — no extra URL entry is required if wildcards are not used.)
 4. Disable public signups: **Authentication → Providers → Email** → turn off “Enable sign up” (or leave signup off in the dashboard). Team accounts are created manually in **Authentication → Users → Add user**.
+5. Password recovery: team members use **Forgot password?** on `/login`. Ensure Supabase email templates are enabled (Authentication → Email Templates → Reset password). Admins can still reset passwords under Team access.
 
 ## 2. Apply the database schema
 

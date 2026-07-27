@@ -6,7 +6,7 @@ export default function SettingsPage() {
     <>
       <PageHeader
         title="Settings"
-        description="Manage pen names and series for your catalog."
+        description="Manage your password, pen names, and series for your catalog."
       />
       <SettingsClient />
     </>

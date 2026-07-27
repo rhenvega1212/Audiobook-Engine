@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -31,6 +32,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PronunciationsSection } from "@/components/pronunciation/pronunciations-section";
 import type { PenName, Series } from "@/lib/types/database";
 
+const MIN_PASSWORD = 8;
+
 export function SettingsClient() {
   const [penNames, setPenNames] = useState<PenName[]>([]);
   const [series, setSeries] = useState<Series[]>([]);
@@ -56,6 +59,7 @@ export function SettingsClient() {
 
   return (
     <div className="space-y-8">
+      <ChangePasswordSection />
       <PenNamesSection penNames={penNames} onRefresh={load} />
       <SeriesSection
         penNames={penNames}
@@ -64,6 +68,82 @@ export function SettingsClient() {
       />
       <PronunciationsSection series={series} />
     </div>
+  );
+}
+
+function ChangePasswordSection() {
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+
+    if (password.length < MIN_PASSWORD) {
+      toast.error(`Password must be at least ${MIN_PASSWORD} characters.`);
+      return;
+    }
+    if (password !== confirm) {
+      toast.error("Passwords do not match.");
+      return;
+    }
+
+    setSaving(true);
+    const supabase = createClient();
+    const { error } = await supabase.auth.updateUser({ password });
+    setSaving(false);
+
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+
+    toast.success("Password updated.");
+    setPassword("");
+    setConfirm("");
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Account password</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={handleSubmit} className="max-w-md space-y-4">
+          <p className="text-body-sm text-slate">
+            Change the password you use to sign in. Minimum {MIN_PASSWORD}{" "}
+            characters.
+          </p>
+          <div>
+            <Label htmlFor="settings-password">New password</Label>
+            <Input
+              id="settings-password"
+              type="password"
+              autoComplete="new-password"
+              required
+              minLength={MIN_PASSWORD}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="settings-confirm">Confirm password</Label>
+            <Input
+              id="settings-confirm"
+              type="password"
+              autoComplete="new-password"
+              required
+              minLength={MIN_PASSWORD}
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+            />
+          </div>
+          <Button type="submit" disabled={saving}>
+            {saving ? "Saving…" : "Update password"}
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
   );
 }
 
