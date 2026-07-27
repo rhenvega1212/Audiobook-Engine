@@ -91,21 +91,36 @@ function extractSpeakerFromAttribution(
     ...attributionForNames.matchAll(NAME_RE),
   ].map((m) => m[1]!);
 
+  // Prefer strong speech-tag / action-beat hits. Remember weak proximity
+  // (name present, no verb context) as a medium fallback — not UNKNOWN.
+  let weakProximity: [string, TaggedLine["confidence"], boolean] | null = null;
+
   for (const candidate of nameCandidates) {
     const char = findCharacter(candidate, roster);
     if (char) {
-      if (!nameAppearsInCharacterContext(attributionForNames, candidate)) {
-        continue;
+      if (nameAppearsInCharacterContext(attributionForNames, candidate)) {
+        return [char.canonical_name, "high", false];
       }
-      return [char.canonical_name, "high", false];
+      if (!weakProximity) {
+        weakProximity = [char.canonical_name, "medium", false];
+      }
+      continue;
     }
     const byFirst = resolveFirstNameToCanonical(candidate, roster);
     if (byFirst) {
-      if (!nameAppearsInCharacterContext(attributionForNames, candidate)) {
-        continue;
+      // Unique first-name + speech/action context → trust (high, no first-name flag).
+      if (nameAppearsInCharacterContext(attributionForNames, candidate)) {
+        return [byFirst.canonical_name, "high", false];
       }
-      return [byFirst.canonical_name, "medium", true];
+      if (!weakProximity) {
+        weakProximity = [byFirst.canonical_name, "medium", false];
+      }
+      continue;
     }
+  }
+
+  if (weakProximity) {
+    return weakProximity;
   }
 
   for (const [pronoun, gender] of Object.entries(PRONOUN_GENDER)) {
@@ -238,6 +253,9 @@ function attributionForDialogue(
   return (before + " " + after).trim();
 }
 
+/** Min recent dialogue turns with only two speakers before we trust alternation. */
+const STABLE_TWO_SPEAKER_TURNS = 4;
+
 function inferSpeaker(
   speaker: string | null,
   confidence: TaggedLine["confidence"],
@@ -265,9 +283,21 @@ function inferSpeaker(
   ) {
     const lastSpeaker =
       conversationParticipants[conversationParticipants.length - 1]!;
+    const alternate =
+      conversationParticipants.find((p) => p !== lastSpeaker) ?? lastSpeaker;
+
+    // After a stable two-person exchange, trust turn-taking without flagging.
+    if (recentDialogueCount >= STABLE_TWO_SPEAKER_TURNS) {
+      return {
+        speaker: alternate,
+        confidence: "high",
+        inferenceKind: "none",
+        firstNameOnlyMatch: false,
+      };
+    }
+
     return {
-      speaker:
-        conversationParticipants.find((p) => p !== lastSpeaker) ?? lastSpeaker,
+      speaker: alternate,
       confidence: "low",
       inferenceKind: "back_and_forth",
       firstNameOnlyMatch: false,

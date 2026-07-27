@@ -21,7 +21,9 @@ export function flagReasonForLine(ctx: FlagContext): string | null {
   if (!ctx.rosterResolved && ctx.speaker !== "Narrator") {
     return "speaker_not_in_roster";
   }
-  if (ctx.firstNameOnlyMatch) {
+  // Unique first-name with speech/action context is now high + unflagged.
+  // Keep this for any remaining first-name medium/low paths.
+  if (ctx.firstNameOnlyMatch && ctx.confidence !== "high") {
     return "first_name_resolved";
   }
   if (ctx.inferenceKind === "back_and_forth") {
@@ -33,6 +35,7 @@ export function flagReasonForLine(ctx: FlagContext): string | null {
   if (ctx.inferenceKind === "pronoun" || ctx.confidence === "low") {
     return "pronoun_only_attribution";
   }
+  // Medium = name nearby without a dialogue/action verb (weak proximity).
   if (ctx.confidence === "medium") {
     return "name_without_dialogue_verb";
   }

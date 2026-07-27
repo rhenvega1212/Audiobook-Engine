@@ -1,6 +1,9 @@
 import type { EngineCharacter, TaggedLine } from "./types";
 import { CHAPTER_HEADING_RE } from "./regex";
-import { formatAttributionExamplesForPrompt } from "./attribution-examples";
+import {
+  formatMergedAttributionExamplesForPrompt,
+  type AttributionCorrectionExample,
+} from "./attribution-examples";
 import type { AiReviewProposal } from "@/lib/books/ai-review-proposals";
 import { normalizeAiConfidence } from "@/lib/confidence";
 import {
@@ -91,7 +94,8 @@ export function buildAttributionPrompt(
   sceneLines: SceneLineContext[],
   roster: EngineCharacter[],
   flaggedIndices: number[],
-  sourceParagraphs?: string[]
+  sourceParagraphs?: string[],
+  seriesExamples?: AttributionCorrectionExample[]
 ): string {
   const rosterText = roster
     .map((c) => {
@@ -139,7 +143,9 @@ ${parts.join("\n\n")}
     sceneText += `[${i}] [${line.speaker}] "${linePreview}"${sourceHint}${marker}\n`;
   }
 
-  const examplesBlock = formatAttributionExamplesForPrompt();
+  const examplesBlock = formatMergedAttributionExamplesForPrompt(
+    seriesExamples ?? []
+  );
 
   return `You are an expert at attributing dialogue to characters in a novel.
 
@@ -256,6 +262,7 @@ export async function runAiAssistedPass(
       sourceParagraphs?: string[];
       lineIds?: string[];
       lineOrders?: number[];
+      seriesExamples?: AttributionCorrectionExample[];
     }
 ): Promise<{
   lines: TaggedLineForAi[];
@@ -306,7 +313,8 @@ export async function runAiAssistedPass(
       sceneLines,
       roster,
       flaggedIndices,
-      options?.sourceParagraphs
+      options?.sourceParagraphs,
+      options?.seriesExamples
     );
 
     try {

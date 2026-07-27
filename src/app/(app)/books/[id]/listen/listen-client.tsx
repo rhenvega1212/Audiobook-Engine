@@ -32,8 +32,14 @@ import {
   renderChapterFile,
   type RenderLine,
 } from "@/lib/audio/render-audiobook";
+import { gapSecondsBetweenBlocks } from "@/lib/audio/pacing";
+import type { CharacterRole } from "@/lib/types/database";
 
 type ListenChapter = { title: string; start_line_order: number };
+
+function waitSec(seconds: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, Math.round(seconds * 1000)));
+}
 
 function chapterFmtDuration(totalSec: number): string {
   const m = Math.floor(totalSec / 60);
@@ -58,6 +64,7 @@ type ListenLine = {
   spoken_text: string;
   voice_id: string | null;
   voice_name: string | null;
+  role?: CharacterRole | null;
   voice_playback?: {
     language_code?: string;
     voice_settings?: import("@/lib/elevenlabs/voice-settings").VoiceSettings;
@@ -354,8 +361,15 @@ export function ListenClient({
       if (!playAllRef.current) break;
       setCurrentIndex(i);
       const ok = await playAt(i);
-      if (!ok && playAllRef.current) {
-        await new Promise((r) => setTimeout(r, 400));
+      if (!playAllRef.current) break;
+      const next = blocks[i + 1];
+      if (next) {
+        const gap = gapSecondsBetweenBlocks(
+          blocks[i]!.speaker_label,
+          next.speaker_label
+        );
+        // On failure, still pause briefly before retrying the next block.
+        await waitSec(ok ? gap : Math.max(gap, 0.4));
       }
     }
     setPlayAll(false);
@@ -386,13 +400,20 @@ export function ListenClient({
     playAllRef.current = true;
     setPlayingChapter(idx);
 
-    for (const block of chapterBlocks) {
+    for (let bi = 0; bi < chapterBlocks.length; bi++) {
+      const block = chapterBlocks[bi]!;
       if (playGenRef.current !== gen) break;
       const highlight = audibleBlockIndexByLineId.get(block.line_ids[0]!);
       if (highlight !== undefined) setCurrentIndex(highlight);
       const ok = await playBlock(block, gen);
-      if (!ok && playGenRef.current === gen) {
-        await new Promise((r) => setTimeout(r, 400));
+      if (playGenRef.current !== gen) break;
+      const next = chapterBlocks[bi + 1];
+      if (next) {
+        const gap = gapSecondsBetweenBlocks(
+          block.speaker_label,
+          next.speaker_label
+        );
+        await waitSec(ok ? gap : Math.max(gap, 0.4));
       }
     }
 
@@ -419,10 +440,12 @@ export function ListenClient({
         id: l.id,
         line_order: l.line_order,
         speaker_label: l.speaker_label,
+        line_text: l.line_text,
         spoken_text: l.spoken_text,
         voice_id: l.voice_id,
         language_code: l.voice_playback?.language_code ?? null,
         voice_settings: l.voice_playback?.voice_settings ?? null,
+        role: l.role ?? null,
       }));
       const file = await renderChapterFile(info.title, renderLines, {
         signal: controller.signal,

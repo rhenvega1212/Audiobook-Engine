@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { AttributionCorrectionExample } from "@/lib/engine/attribution-examples";
 
 /**
  * A single human correction to a line's speaker, captured at edit time — before
@@ -113,5 +114,133 @@ export async function recordAttributionCorrections(
     }
   } catch (e) {
     console.warn("recordAttributionCorrections failed:", e);
+  }
+}
+
+const DEFAULT_SERIES_EXAMPLE_LIMIT = 24;
+const WHY_CONTEXT_MAX = 120;
+const LINE_TEXT_MAX = 160;
+
+function truncateForWhy(text: string, max = WHY_CONTEXT_MAX): string {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (cleaned.length <= max) return cleaned;
+  return `${cleaned.slice(0, max - 1)}…`;
+}
+
+function buildWhyFromRow(row: {
+  line_text: string;
+  context_before: string | null;
+  context_after: string | null;
+  correction_type: string | null;
+  wrong_speaker: string | null;
+  correct_speaker: string;
+}): string {
+  if (row.correction_type?.trim()) {
+    return truncateForWhy(row.correction_type.trim(), 200);
+  }
+
+  const parts: string[] = [];
+  const linePreview = truncateForWhy(row.line_text, LINE_TEXT_MAX);
+  if (linePreview) {
+    parts.push(`Line: "${linePreview}"`);
+  }
+  if (row.context_before?.trim()) {
+    parts.push(`Before: ${truncateForWhy(row.context_before)}`);
+  }
+  if (row.context_after?.trim()) {
+    parts.push(`After: ${truncateForWhy(row.context_after)}`);
+  }
+  if (parts.length === 0) {
+    const wrong = row.wrong_speaker?.trim() || "unknown";
+    return `Was ${wrong} → ${row.correct_speaker.trim()}.`;
+  }
+  return parts.join(" ");
+}
+
+function dedupeKey(ex: AttributionCorrectionExample): string {
+  return [
+    ex.wrong.trim().toLowerCase(),
+    ex.correct.trim().toLowerCase(),
+    ex.why.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 80),
+  ].join("|");
+}
+
+/**
+ * Load recent human corrections for a series as AI few-shot examples.
+ * Prefers overrides of AI suggestions, then newest. Best-effort: returns []
+ * if the table is missing or the query fails.
+ */
+export async function loadSeriesAttributionExamples(
+  admin: SupabaseClient,
+  seriesId: string | null | undefined,
+  options?: { limit?: number }
+): Promise<AttributionCorrectionExample[]> {
+  if (!seriesId) return [];
+
+  const limit = options?.limit ?? DEFAULT_SERIES_EXAMPLE_LIMIT;
+
+  try {
+    // Prefer AI-override corrections (stronger teaching signal), then newest.
+    // Fetch a bit over the limit so we can dedupe and still fill the cap.
+    const fetchLimit = Math.min(Math.max(limit * 3, limit), 120);
+    const { data, error } = await admin
+      .from("attribution_corrections")
+      .select(
+        "line_order, line_text, context_before, context_after, wrong_speaker, correct_speaker, correction_type, was_ai_reviewed, created_at"
+      )
+      .eq("series_id", seriesId)
+      .order("was_ai_reviewed", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(fetchLimit);
+
+    if (error) {
+      console.warn(
+        "loadSeriesAttributionExamples skipped:",
+        error.message
+      );
+      return [];
+    }
+
+    const examples: AttributionCorrectionExample[] = [];
+    const seen = new Set<string>();
+
+    for (const row of (data ?? []) as {
+      line_order: number | null;
+      line_text: string;
+      context_before: string | null;
+      context_after: string | null;
+      wrong_speaker: string | null;
+      correct_speaker: string;
+      correction_type: string | null;
+    }[]) {
+      const correct = (row.correct_speaker ?? "").trim();
+      if (!correct || correct.toUpperCase() === "UNKNOWN") continue;
+
+      const wrong = (row.wrong_speaker ?? "").trim() || "unknown";
+      const ex: AttributionCorrectionExample = {
+        line_order: row.line_order ?? 0,
+        wrong,
+        correct,
+        why: buildWhyFromRow({
+          line_text: row.line_text ?? "",
+          context_before: row.context_before,
+          context_after: row.context_after,
+          correction_type: row.correction_type,
+          wrong_speaker: row.wrong_speaker,
+          correct_speaker: correct,
+        }),
+      };
+
+      const key = dedupeKey(ex);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      examples.push(ex);
+      if (examples.length >= limit) break;
+    }
+
+    return examples;
+  } catch (e) {
+    console.warn("loadSeriesAttributionExamples failed:", e);
+    return [];
   }
 }

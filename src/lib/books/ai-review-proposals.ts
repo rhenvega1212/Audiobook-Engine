@@ -1,14 +1,26 @@
 import type { AiConfidence } from "@/lib/confidence";
 
-/** Only auto-clear flags when Claude is highly confident. */
+/**
+ * Auto-clear flags when Claude is highly confident, or when it confirms the
+ * existing speaker at medium+ (same speaker — no need to park in the human queue).
+ * Keep flagged on speaker changes at medium/low, UNKNOWN, or uncertain flips.
+ */
 export function shouldClearFlagAfterApply(
   speaker: string,
   confidence: string,
-  hadFlag: boolean
+  hadFlag: boolean,
+  options?: { speakerUnchanged?: boolean }
 ): boolean {
   if (!hadFlag) return false;
   if (speaker === "UNKNOWN") return false;
-  return confidence === "high";
+  if (confidence === "high") return true;
+  if (
+    options?.speakerUnchanged === true &&
+    (confidence === "medium" || confidence === "high")
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function flagReasonAfterApply(

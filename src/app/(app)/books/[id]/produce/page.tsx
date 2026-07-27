@@ -79,10 +79,12 @@ export default async function ProducePage({
       id: l.id,
       line_order: l.line_order,
       speaker_label: l.speaker_label,
+      line_text: l.line_text,
       spoken_text: resolveSpokenLine(l.line_text, l.spoken_text, dict),
       voice_id: cast?.voice_id ?? null,
       language_code: cast?.language_code ?? null,
       voice_settings: cast?.voice_settings ?? null,
+      role: char?.role ?? null,
     };
   });
 

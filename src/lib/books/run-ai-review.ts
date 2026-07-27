@@ -32,6 +32,8 @@ import {
   summarizeAiReviewEligibility,
   type AiReviewEligibilityStats,
 } from "./ai-review-eligibility";
+import { loadSeriesAttributionExamples } from "./attribution-corrections";
+import { MAX_SERIES_LIVE_EXAMPLES } from "@/lib/engine/attribution-examples";
 
 function rosterForBook(
   allChars: Character[]
@@ -75,6 +77,17 @@ async function loadAiReviewContext(admin: SupabaseClient, bookId: string) {
   const roster = rosterForBook((chars ?? []) as Character[]);
   const dbLines = await fetchAllTaggedLines(admin, bookId, "*");
   const sourceParagraphs = await fetchSourceParagraphs(admin, bookId);
+  const seriesExamples = await loadSeriesAttributionExamples(
+    admin,
+    book.series_id,
+    { limit: MAX_SERIES_LIVE_EXAMPLES }
+  );
+
+  if (seriesExamples.length > 0) {
+    console.info(
+      `[ai-review] series ${book.series_id}: ${seriesExamples.length} live correction example(s) for prompts`
+    );
+  }
 
   return {
     book,
@@ -82,6 +95,7 @@ async function loadAiReviewContext(admin: SupabaseClient, bookId: string) {
     roster,
     dbLines,
     sourceParagraphs,
+    seriesExamples,
     spendUsd: Number(book.ai_spend_usd ?? 0),
     budgetUsd: Number(book.ai_budget_usd ?? 500),
   };
@@ -150,6 +164,7 @@ export async function previewAiReviewForBook(
     sourceParagraphs: ctx.sourceParagraphs ?? undefined,
     lineIds: ctx.dbLines.map((l) => l.id),
     lineOrders: ctx.dbLines.map((l) => l.line_order),
+    seriesExamples: ctx.seriesExamples,
     maxScenes: options?.maxScenes ?? 12,
   };
 
@@ -290,7 +305,8 @@ export async function applyAiReviewProposals(
     const clearFlag = shouldClearFlagAfterApply(
       item.speaker,
       confidence,
-      hadFlag
+      hadFlag,
+      { speakerUnchanged: dbLine.speaker_label === item.speaker }
     );
     const newFlagReason = flagReasonAfterApply(
       dbLine.speaker_label,
@@ -420,6 +436,7 @@ export async function runAiReviewForBook(
       sourceParagraphs: ctx.sourceParagraphs ?? undefined,
       lineIds: ctx.dbLines.map((l) => l.id),
       lineOrders: ctx.dbLines.map((l) => l.line_order),
+      seriesExamples: ctx.seriesExamples,
     }
   );
 
@@ -454,7 +471,8 @@ export async function runAiReviewForBook(
     const clearFlag = shouldClearFlagAfterApply(
       updated.speaker,
       updated.confidence ?? "none",
-      wasFlagged
+      wasFlagged,
+      { speakerUnchanged: dbLine.speaker_label === updated.speaker }
     );
 
     const newFlagReason = flagReasonAfterApply(

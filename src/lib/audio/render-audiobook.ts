@@ -1,12 +1,30 @@
-import type { VoiceSettings } from "@/lib/elevenlabs/voice-settings";
+import type { CharacterRole } from "@/lib/types/database";
 import {
-  concatPcm,
+  DEFAULT_VOICE_SETTINGS,
+  resolveVoiceSettings,
+  type VoiceSettings,
+} from "@/lib/elevenlabs/voice-settings";
+import {
+  applySoftLimiter,
+  crossfadeJoin,
   decodeToMonoPcm,
   encodeMp3,
+  normalizeClipLoudness,
   normalizeLoudness,
   pcmDurationSeconds,
-  silence,
+  roomTone,
 } from "@/lib/audio/audio-master";
+import {
+  CROSSFADE_SEC,
+  GAP_SAME_SPEAKER_CLIP_SEC,
+  ROOM_TONE_END_SEC,
+  ROOM_TONE_START_SEC,
+  gapSecondsBetweenBlocks,
+} from "@/lib/audio/pacing";
+import {
+  deliveryFromSpeechTag,
+  type DeliveryIntensity,
+} from "@/lib/audio/delivery-from-speech-tag";
 
 /**
  * Client-side audiobook renderer. Turns tagged lines + chapters into
@@ -20,9 +38,14 @@ export type RenderLine = {
   line_order: number;
   speaker_label: string;
   spoken_text: string;
+  /** Raw manuscript text (for speech-tag delivery detection). */
+  line_text?: string | null;
   voice_id: string | null;
   language_code?: string | null;
   voice_settings?: VoiceSettings | null;
+  role?: CharacterRole | null;
+  /** Optional precomputed delivery; otherwise inferred from line_text. */
+  delivery?: DeliveryIntensity;
 };
 
 export type RenderChapter = {
@@ -60,10 +83,7 @@ export type RenderOptions = {
   signal?: AbortSignal;
 };
 
-const MAX_CLIP_CHARS = 2400;
-const ROOM_TONE_START_SEC = 0.6;
-const ROOM_TONE_END_SEC = 1.5;
-const BLOCK_GAP_SEC = 0.35;
+export const MAX_CLIP_CHARS = 2400;
 
 type ClipRequest = {
   voice_id: string;
@@ -72,12 +92,14 @@ type ClipRequest = {
   voice_settings?: VoiceSettings | null;
 };
 
-// A chapter (or credits section) planned as an ordered list of speaker blocks,
-// where each block is one or more clip requests (long blocks are split to stay
-// under the TTS length limit).
+type SpeakerBlockPlan = {
+  speakerLabel: string;
+  clips: ClipRequest[];
+};
+
 type SectionPlan = {
   title: string;
-  blocks: ClipRequest[][];
+  blocks: SpeakerBlockPlan[];
 };
 
 function abortError(): DOMException {
@@ -95,36 +117,153 @@ function slugify(text: string): string {
   );
 }
 
+function clamp(n: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, n));
+}
+
+/** Nudge voice settings from soft/intense speech-tag delivery. */
+export function applyDeliveryToSettings(
+  base: VoiceSettings,
+  delivery: DeliveryIntensity
+): VoiceSettings {
+  const settings = { ...DEFAULT_VOICE_SETTINGS, ...base };
+  if (delivery === "soft") {
+    return {
+      ...settings,
+      style: clamp((settings.style ?? 0.15) - 0.1, 0, 1),
+      speed: clamp((settings.speed ?? 1) * 0.95, 0.5, 2),
+      stability: clamp((settings.stability ?? 0.5) + 0.15, 0, 1),
+    };
+  }
+  if (delivery === "intense") {
+    return {
+      ...settings,
+      style: clamp((settings.style ?? 0.15) + 0.25, 0, 1),
+      speed: clamp((settings.speed ?? 1) * 1.03, 0.5, 2),
+      stability: clamp((settings.stability ?? 0.5) - 0.12, 0, 1),
+    };
+  }
+  return settings;
+}
+
+function lineDelivery(line: RenderLine): DeliveryIntensity {
+  if (line.delivery) return line.delivery;
+  return deliveryFromSpeechTag(line.line_text ?? undefined);
+}
+
+function lineVoiceSettings(line: RenderLine, delivery: DeliveryIntensity): VoiceSettings {
+  const base = resolveVoiceSettings(line.voice_settings, line.role);
+  return applyDeliveryToSettings(base, delivery);
+}
+
+/**
+ * Split oversized text on paragraph → sentence → word boundaries.
+ * Exported for smoke checks.
+ */
+export function splitTextAtCharLimit(
+  text: string,
+  maxChars: number = MAX_CLIP_CHARS
+): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (trimmed.length <= maxChars) return [trimmed];
+
+  const parts: string[] = [];
+  let remaining = trimmed;
+
+  while (remaining.length > maxChars) {
+    const window = remaining.slice(0, maxChars);
+    let cut = -1;
+
+    const para = window.lastIndexOf("\n");
+    if (para > maxChars * 0.4) cut = para;
+
+    if (cut < 0) {
+      const sentenceEnds = [...window.matchAll(/[.!?]["']?\s+/g)];
+      const last = sentenceEnds[sentenceEnds.length - 1];
+      if (last && last.index !== undefined && last.index > maxChars * 0.4) {
+        cut = last.index + last[0].length - 1;
+      }
+    }
+
+    if (cut < 0) {
+      const space = window.lastIndexOf(" ");
+      if (space > maxChars * 0.4) cut = space;
+    }
+
+    if (cut < 0) cut = maxChars;
+
+    const chunk = remaining.slice(0, cut + 1).trim();
+    if (chunk) parts.push(chunk);
+    remaining = remaining.slice(cut + 1).trim();
+  }
+  if (remaining) parts.push(remaining);
+  return parts;
+}
+
 /** Split a speaker block's lines into clip requests under the TTS char limit. */
 function blockToClipRequests(
   blockLines: RenderLine[],
   voiceId: string
 ): ClipRequest[] {
   const requests: ClipRequest[] = [];
-  let current: string[] = [];
-  let length = 0;
 
-  const flush = () => {
-    if (current.length === 0) return;
-    requests.push({
-      voice_id: voiceId,
-      text: current.join("\n"),
-      language_code: blockLines[0]?.language_code ?? null,
-      voice_settings: blockLines[0]?.voice_settings ?? null,
-    });
-    current = [];
-    length = 0;
-  };
-
+  // Sub-groups by delivery so soft/intense lines get their own settings.
+  type Sub = { delivery: DeliveryIntensity; lines: RenderLine[] };
+  const subs: Sub[] = [];
   for (const line of blockLines) {
-    const text = line.spoken_text.trim();
-    if (!text) continue;
-    const addition = text.length + 1;
-    if (current.length > 0 && length + addition > MAX_CLIP_CHARS) flush();
-    current.push(text);
-    length += addition;
+    const delivery = lineDelivery(line);
+    const last = subs[subs.length - 1];
+    if (last && last.delivery === delivery) last.lines.push(line);
+    else subs.push({ delivery, lines: [line] });
   }
-  flush();
+
+  for (const sub of subs) {
+    let current: string[] = [];
+    let length = 0;
+    const languageCode = sub.lines[0]?.language_code ?? null;
+    const voiceSettings = lineVoiceSettings(sub.lines[0]!, sub.delivery);
+
+    const flush = () => {
+      if (current.length === 0) return;
+      const joined = current.join("\n");
+      for (const chunk of splitTextAtCharLimit(joined, MAX_CLIP_CHARS)) {
+        requests.push({
+          voice_id: voiceId,
+          text: chunk,
+          language_code: languageCode,
+          voice_settings: voiceSettings,
+        });
+      }
+      current = [];
+      length = 0;
+    };
+
+    for (const line of sub.lines) {
+      const text = line.spoken_text.trim();
+      if (!text) continue;
+
+      if (text.length > MAX_CLIP_CHARS) {
+        flush();
+        for (const chunk of splitTextAtCharLimit(text, MAX_CLIP_CHARS)) {
+          requests.push({
+            voice_id: voiceId,
+            text: chunk,
+            language_code: languageCode,
+            voice_settings: voiceSettings,
+          });
+        }
+        continue;
+      }
+
+      const addition = text.length + (current.length > 0 ? 1 : 0);
+      if (current.length > 0 && length + addition > MAX_CLIP_CHARS) flush();
+      current.push(text);
+      length += addition;
+    }
+    flush();
+  }
+
   return requests;
 }
 
@@ -135,29 +274,18 @@ function textToClipRequests(
   languageCode?: string | null,
   voiceSettings?: VoiceSettings | null
 ): ClipRequest[] {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  const requests: ClipRequest[] = [];
-  let current: string[] = [];
-  let length = 0;
-  for (const word of words) {
-    const addition = word.length + 1;
-    if (current.length > 0 && length + addition > MAX_CLIP_CHARS) {
-      requests.push({ voice_id: voiceId, text: current.join(" "), language_code: languageCode, voice_settings: voiceSettings });
-      current = [];
-      length = 0;
-    }
-    current.push(word);
-    length += addition;
-  }
-  if (current.length > 0) {
-    requests.push({ voice_id: voiceId, text: current.join(" "), language_code: languageCode, voice_settings: voiceSettings });
-  }
-  return requests;
+  const settings = resolveVoiceSettings(voiceSettings, "narrator");
+  return splitTextAtCharLimit(text, MAX_CLIP_CHARS).map((chunk) => ({
+    voice_id: voiceId,
+    text: chunk,
+    language_code: languageCode,
+    voice_settings: settings,
+  }));
 }
 
 /** Group a chapter's lines into consecutive same-speaker blocks of clips. */
-function chapterToBlocks(chapterLines: RenderLine[]): ClipRequest[][] {
-  const blocks: ClipRequest[][] = [];
+function chapterToBlocks(chapterLines: RenderLine[]): SpeakerBlockPlan[] {
+  const blocks: SpeakerBlockPlan[] = [];
   let i = 0;
   while (i < chapterLines.length) {
     const speaker = chapterLines[i]!.speaker_label;
@@ -172,43 +300,79 @@ function chapterToBlocks(chapterLines: RenderLine[]): ClipRequest[][] {
     const group = chapterLines.slice(i, j);
     i = j;
     if (!voiceId) continue; // uncast speaker — skip (surfaced as a warning pre-render)
-    const requests = blockToClipRequests(group, voiceId);
-    if (requests.length > 0) blocks.push(requests);
+    const clips = blockToClipRequests(group, voiceId);
+    if (clips.length > 0) blocks.push({ speakerLabel: speaker, clips });
   }
   return blocks;
 }
 
 /** Flatten a section's blocks into an ordered clip list, tracking block spans. */
-function flattenBlocks(blocks: ClipRequest[][]): {
+function flattenBlocks(blocks: SpeakerBlockPlan[]): {
   flatRequests: ClipRequest[];
   blockRanges: Array<[number, number]>;
+  blockSpeakers: string[];
 } {
   const flatRequests: ClipRequest[] = [];
   const blockRanges: Array<[number, number]> = [];
+  const blockSpeakers: string[] = [];
   for (const block of blocks) {
     const start = flatRequests.length;
-    flatRequests.push(...block);
+    flatRequests.push(...block.clips);
     blockRanges.push([start, flatRequests.length]);
+    blockSpeakers.push(block.speakerLabel);
   }
-  return { flatRequests, blockRanges };
+  return { flatRequests, blockRanges, blockSpeakers };
 }
 
-/** Assemble decoded clip PCM into one mastered-ready buffer with pacing/room tone. */
+/**
+ * Assemble decoded clip PCM: per-clip loudness → crossfaded room-tone gaps →
+ * one continuous buffer ready for chapter master.
+ */
 function assembleSectionPcm(
   clipPcms: Float32Array[],
-  blockRanges: Array<[number, number]>
+  blockRanges: Array<[number, number]>,
+  blockSpeakers: string[]
 ): Float32Array {
-  const segments: Float32Array[] = [silence(ROOM_TONE_START_SEC)];
+  const normalized = clipPcms.map((pcm) => {
+    const copy = pcm.slice();
+    if (copy.length > 0) normalizeClipLoudness(copy);
+    return copy;
+  });
+
+  const pieces: Float32Array[] = [roomTone(ROOM_TONE_START_SEC)];
+
   for (let b = 0; b < blockRanges.length; b++) {
     const [start, end] = blockRanges[b]!;
+    const blockClips: Float32Array[] = [];
     for (let k = start; k < end; k++) {
-      const pcm = clipPcms[k];
-      if (pcm && pcm.length > 0) segments.push(pcm);
+      const pcm = normalized[k];
+      if (!pcm || pcm.length === 0) continue;
+      if (blockClips.length > 0) {
+        blockClips.push(roomTone(GAP_SAME_SPEAKER_CLIP_SEC));
+      }
+      blockClips.push(pcm);
     }
-    if (b < blockRanges.length - 1) segments.push(silence(BLOCK_GAP_SEC));
+    if (blockClips.length > 0) {
+      pieces.push(crossfadeJoin(blockClips, CROSSFADE_SEC));
+    }
+
+    if (b < blockRanges.length - 1) {
+      const gap = gapSecondsBetweenBlocks(
+        blockSpeakers[b]!,
+        blockSpeakers[b + 1]!
+      );
+      pieces.push(roomTone(gap));
+    }
   }
-  segments.push(silence(ROOM_TONE_END_SEC));
-  return concatPcm(segments);
+
+  pieces.push(roomTone(ROOM_TONE_END_SEC));
+  return crossfadeJoin(pieces, CROSSFADE_SEC);
+}
+
+function masterSectionPcm(pcm: Float32Array): Float32Array {
+  normalizeLoudness(pcm);
+  applySoftLimiter(pcm);
+  return pcm;
 }
 
 /** Build the full ordered list of sections: opening credits, chapters, closing. */
@@ -234,18 +398,20 @@ function buildSectionPlans(options: RenderOptions): SectionPlan[] {
     plans.push({
       title: "Opening Credits",
       blocks: [
-        textToClipRequests(
-          openingCreditsText,
-          narratorVoiceId,
-          narratorLanguageCode,
-          narratorVoiceSettings
-        ),
+        {
+          speakerLabel: "Narrator",
+          clips: textToClipRequests(
+            openingCreditsText,
+            narratorVoiceId,
+            narratorLanguageCode,
+            narratorVoiceSettings
+          ),
+        },
       ],
     });
   }
 
   if (sortedChapters.length === 0) {
-    // No chapters detected — render the whole book as one section.
     plans.push({ title: "Audiobook", blocks: chapterToBlocks(sorted) });
   } else {
     for (let c = 0; c < sortedChapters.length; c++) {
@@ -266,18 +432,20 @@ function buildSectionPlans(options: RenderOptions): SectionPlan[] {
     plans.push({
       title: "Closing Credits",
       blocks: [
-        textToClipRequests(
-          closingCreditsText,
-          narratorVoiceId,
-          narratorLanguageCode,
-          narratorVoiceSettings
-        ),
+        {
+          speakerLabel: "Narrator",
+          clips: textToClipRequests(
+            closingCreditsText,
+            narratorVoiceId,
+            narratorLanguageCode,
+            narratorVoiceSettings
+          ),
+        },
       ],
     });
   }
 
-  // Drop any empty sections (e.g. a chapter with only uncast/blank lines).
-  return plans.filter((p) => p.blocks.some((b) => b.length > 0));
+  return plans.filter((p) => p.blocks.some((b) => b.clips.length > 0));
 }
 
 async function fetchClipPcm(
@@ -340,7 +508,7 @@ export async function renderAudiobook(
   const plans = buildSectionPlans(options);
 
   const clipsTotal = plans.reduce(
-    (sum, plan) => sum + plan.blocks.reduce((s, b) => s + b.length, 0),
+    (sum, plan) => sum + plan.blocks.reduce((s, b) => s + b.clips.length, 0),
     0
   );
   const filesTotal = plans.length;
@@ -349,7 +517,11 @@ export async function renderAudiobook(
   let clipsDone = 0;
   const files: RenderedFile[] = [];
 
-  const report = (phase: RenderProgress["phase"], currentTitle: string, message: string) => {
+  const report = (
+    phase: RenderProgress["phase"],
+    currentTitle: string,
+    message: string
+  ) => {
     onProgress?.({
       phase,
       clipsDone,
@@ -367,8 +539,9 @@ export async function renderAudiobook(
     if (signal?.aborted) throw abortError();
     const plan = plans[s]!;
 
-    // Flatten this section's clip requests (keeping block boundaries for gaps).
-    const { flatRequests, blockRanges } = flattenBlocks(plan.blocks);
+    const { flatRequests, blockRanges, blockSpeakers } = flattenBlocks(
+      plan.blocks
+    );
 
     report("rendering", plan.title, `Rendering “${plan.title}” voices…`);
 
@@ -382,8 +555,9 @@ export async function renderAudiobook(
       signal
     );
 
-    const chapterPcm = assembleSectionPcm(clipPcms, blockRanges);
-    normalizeLoudness(chapterPcm);
+    const chapterPcm = masterSectionPcm(
+      assembleSectionPcm(clipPcms, blockRanges, blockSpeakers)
+    );
     const blob = encodeMp3(chapterPcm);
 
     files.push({
@@ -415,7 +589,7 @@ export async function renderChapterFile(
 ): Promise<RenderedFile> {
   const ordered = [...lines].sort((a, b) => a.line_order - b.line_order);
   const blocks = chapterToBlocks(ordered);
-  const { flatRequests, blockRanges } = flattenBlocks(blocks);
+  const { flatRequests, blockRanges, blockSpeakers } = flattenBlocks(blocks);
 
   if (flatRequests.length === 0) {
     throw new Error("No cast lines to render in this chapter");
@@ -435,8 +609,9 @@ export async function renderChapterFile(
     opts.signal
   );
 
-  const pcm = assembleSectionPcm(clipPcms, blockRanges);
-  normalizeLoudness(pcm);
+  const pcm = masterSectionPcm(
+    assembleSectionPcm(clipPcms, blockRanges, blockSpeakers)
+  );
   const blob = encodeMp3(pcm);
 
   return {

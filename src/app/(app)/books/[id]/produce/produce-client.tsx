@@ -183,7 +183,7 @@ export function ProduceClient({
       <p className="mt-2 text-body-sm text-slate max-w-2xl">
         Generate upload-ready MP3 files — one per chapter, plus opening and
         closing credits — mastered to platform specs (192&nbsp;kbps CBR,
-        44.1&nbsp;kHz, loudness-normalized) for KDP/Audible, Spotify, and
+        44.1&nbsp;kHz, per-voice loudness-matched, then chapter-normalized) for KDP/Audible, Spotify, and
         similar. Rendering happens in your browser, so keep this tab open until
         it finishes.
       </p>
@@ -315,7 +315,7 @@ export function ProduceClient({
                   <p className="font-medium">
                     {uncastSpeakers.length} uncast speaker
                     {uncastSpeakers.length === 1 ? "" : "s"} — their lines will be
-                    skipped:
+                    skipped in the MP3 (story jump). Cast them before producing:
                   </p>
                   <p className="text-slate">{uncastSpeakers.join(", ")}</p>
                 </div>

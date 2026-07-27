@@ -34,10 +34,10 @@ import {
   type AccentOption,
 } from "@/lib/elevenlabs/voice-accents";
 import {
-  mergeVoiceSettings,
   normalizeVoiceSettings,
   type VoiceSettings,
 } from "@/lib/elevenlabs/voice-settings";
+import { initialVoiceSettingsForCharacter } from "@/lib/elevenlabs/voice-cast";
 
 export function VoicePickerDialog({
   character,
@@ -63,7 +63,7 @@ export function VoicePickerDialog({
   );
   const [style, setStyle] = useState(character.voice_style ?? "");
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(
-    mergeVoiceSettings(character.voice_settings ?? {}, {})
+    initialVoiceSettingsForCharacter(character)
   );
   const [accentSelection, setAccentSelection] = useState<AccentSelection>({
     voice_accent: character.voice_accent,
@@ -88,7 +88,7 @@ export function VoicePickerDialog({
     setSelectedId(character.elevenlabs_voice_id);
     setSelectedName(character.elevenlabs_voice_name);
     setStyle(character.voice_style ?? "");
-    setVoiceSettings(mergeVoiceSettings(character.voice_settings ?? {}, {}));
+    setVoiceSettings(initialVoiceSettingsForCharacter(character));
     setAccentSelection({
       voice_accent: character.voice_accent,
       voice_locale: character.voice_locale,

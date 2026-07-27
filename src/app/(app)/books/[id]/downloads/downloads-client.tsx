@@ -244,7 +244,8 @@ export function DownloadsClient({
       <p className="mt-2 text-body-sm text-slate max-w-2xl">
         Download files for each chapter. <strong>Audio (MP3)</strong> is
         rendered in your browser and mastered to platform specs
-        (192&nbsp;kbps CBR, 44.1&nbsp;kHz, loudness-normalized) for KDP/Audible,
+        (192&nbsp;kbps CBR, 44.1&nbsp;kHz, per-voice loudness-matched, then
+        chapter-normalized) for KDP/Audible,
         Spotify, and similar. <strong>Script (CSV)</strong> is the
         speaker-and-line file for ElevenLabs Studio. Keep this tab open while
         audio renders.

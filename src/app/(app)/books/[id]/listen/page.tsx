@@ -84,6 +84,7 @@ export default async function ListenPage({
       spoken_text: resolveSpokenLine(l.line_text, l.spoken_text, dict),
       voice_id: char?.elevenlabs_voice_id ?? null,
       voice_name: char?.elevenlabs_voice_name ?? null,
+      role: char?.role ?? null,
       voice_playback: voicePlaybackFromCharacter(char),
       excluded_from_export: l.excluded_from_export ?? false,
     };

@@ -1,3 +1,5 @@
+import type { CharacterRole } from "@/lib/types/database";
+
 export type VoiceSettings = {
   stability?: number;
   similarity_boost?: number;
@@ -11,7 +13,7 @@ export const DEFAULT_VOICE_SETTINGS: Required<
 > = {
   stability: 0.5,
   similarity_boost: 0.75,
-  style: 0,
+  style: 0.15,
   speed: 1,
 };
 
@@ -30,7 +32,7 @@ export const VOICE_SETTINGS_PRESETS: VoiceSettingsPreset[] = [
     settings: {
       stability: 0.5,
       similarity_boost: 0.75,
-      style: 0,
+      style: 0.15,
       speed: 1,
     },
   },
@@ -69,6 +71,28 @@ export const VOICE_SETTINGS_PRESETS: VoiceSettingsPreset[] = [
   },
 ];
 
+function presetById(id: string): VoiceSettings {
+  const found = VOICE_SETTINGS_PRESETS.find((p) => p.id === id);
+  return { ...(found?.settings ?? DEFAULT_VOICE_SETTINGS) };
+}
+
+/** Role-based default voice settings when a character has none saved. */
+export function presetForCharacterRole(
+  role: CharacterRole | null | undefined
+): VoiceSettings {
+  switch (role) {
+    case "narrator":
+      return presetById("stable");
+    case "protagonist":
+    case "series_regular":
+      return presetById("expressive");
+    case "recurring":
+    case "guest":
+    default:
+      return presetById("natural");
+  }
+}
+
 export function normalizeVoiceSettings(
   raw: VoiceSettings | null | undefined
 ): VoiceSettings | null {
@@ -91,6 +115,19 @@ export function mergeVoiceSettings(
   preset: VoiceSettings
 ): VoiceSettings {
   return { ...DEFAULT_VOICE_SETTINGS, ...base, ...preset };
+}
+
+/**
+ * Resolve effective settings: saved settings, else role preset, else defaults.
+ */
+export function resolveVoiceSettings(
+  saved: VoiceSettings | null | undefined,
+  role?: CharacterRole | null
+): VoiceSettings {
+  const normalized = normalizeVoiceSettings(saved);
+  if (normalized) return { ...DEFAULT_VOICE_SETTINGS, ...normalized };
+  if (role) return { ...DEFAULT_VOICE_SETTINGS, ...presetForCharacterRole(role) };
+  return { ...DEFAULT_VOICE_SETTINGS };
 }
 
 function clamp(n: number, min: number, max: number) {

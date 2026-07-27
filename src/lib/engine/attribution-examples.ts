@@ -90,16 +90,75 @@ export const ATTRIBUTION_CORRECTION_EXAMPLES: AttributionCorrectionExample[] = [
   },
 ];
 
-export function formatAttributionExamplesForPrompt(
-  examples: AttributionCorrectionExample[] = ATTRIBUTION_CORRECTION_EXAMPLES
-): string {
-  const rows = examples
+/** Cap live series examples so one noisy book cannot bloat every scene prompt. */
+export const MAX_SERIES_LIVE_EXAMPLES = 24;
+/** Soft cap on total characters for the examples block (static + live). */
+export const MAX_EXAMPLES_BLOCK_CHARS = 4500;
+
+function formatExampleRows(examples: AttributionCorrectionExample[]): string {
+  return examples
     .map(
       (ex) =>
         `- Line ~${ex.line_order}: was "${ex.wrong}" → should be "${ex.correct}" — ${ex.why}`
     )
     .join("\n");
+}
 
+export function formatAttributionExamplesForPrompt(
+  examples: AttributionCorrectionExample[] = ATTRIBUTION_CORRECTION_EXAMPLES
+): string {
+  const rows = formatExampleRows(examples);
   return `EDITORIAL CORRECTION EXAMPLES (learn these patterns):
 ${rows}`;
+}
+
+/**
+ * Static spreadsheet seed + recent same-series human corrections.
+ * Live examples are capped and the combined block is truncated if too large.
+ */
+export function formatMergedAttributionExamplesForPrompt(
+  seriesExamples: AttributionCorrectionExample[],
+  options?: {
+    seed?: AttributionCorrectionExample[];
+    maxSeries?: number;
+    maxChars?: number;
+  }
+): string {
+  const seed = options?.seed ?? ATTRIBUTION_CORRECTION_EXAMPLES;
+  const maxSeries = options?.maxSeries ?? MAX_SERIES_LIVE_EXAMPLES;
+  const maxChars = options?.maxChars ?? MAX_EXAMPLES_BLOCK_CHARS;
+
+  const seedBlock = formatAttributionExamplesForPrompt(seed);
+  const live = seriesExamples.slice(0, maxSeries);
+
+  if (live.length === 0) {
+    return seedBlock.length <= maxChars
+      ? seedBlock
+      : `${seedBlock.slice(0, maxChars - 1)}…`;
+  }
+
+  const liveRows = formatExampleRows(live);
+  const liveBlock = `SERIES CORRECTIONS FROM EDITORIAL REVIEW (same series — prioritize these patterns):
+${liveRows}`;
+
+  let merged = `${seedBlock}\n\n${liveBlock}`;
+  if (merged.length > maxChars) {
+    // Prefer keeping the live series block; trim the seed if needed.
+    const liveBudget = Math.min(
+      liveBlock.length + 80,
+      Math.floor(maxChars * 0.55)
+    );
+    const trimmedLive =
+      liveBlock.length <= liveBudget
+        ? liveBlock
+        : `${liveBlock.slice(0, liveBudget - 1)}…`;
+    const seedBudget = maxChars - trimmedLive.length - 2;
+    const trimmedSeed =
+      seedBlock.length <= seedBudget
+        ? seedBlock
+        : `${seedBlock.slice(0, Math.max(0, seedBudget - 1))}…`;
+    merged = `${trimmedSeed}\n\n${trimmedLive}`;
+  }
+
+  return merged;
 }
