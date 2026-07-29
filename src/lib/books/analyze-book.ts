@@ -126,6 +126,15 @@ async function runAnalysis(
       );
       for (const d of discovered) {
         if (!d.canonical_name || alreadyKnown(d.canonical_name)) continue;
+        // A discovered character's own aliases can collide with an existing
+        // character's canonical name (e.g. proposing "Marty Waltman" with
+        // alias "Marty" when "Marty" already exists as its own row from an
+        // earlier pass) — alreadyKnown() only checked the candidate's own
+        // name, so this collision went undetected and created a duplicate.
+        const aliasCollidesWithExisting = d.aliases.some((a) =>
+          alreadyKnown(a)
+        );
+        if (aliasCollidesWithExisting) continue;
         await createCharacter(d.canonical_name, d.gender, d.aliases);
       }
     } catch (e) {
@@ -135,8 +144,14 @@ async function runAnalysis(
 
   // Pass 2 — names in character context (`Lina said`, `Lina shook her head`).
   // Skips bare mentions in narration ("Lina's favorite wine", place names).
+  // Require at least 2 occurrences in character context, same bar used by
+  // extractNameCandidates — a name that only shows up once beside a verb is
+  // more likely a stray extraction (a place, a brand, a coincidence) than a
+  // real recurring character.
+  const MIN_SEED_OCCURRENCES = 2;
   const contextCandidates = detectCharacterContextCandidates(paragraphs);
-  for (const [name] of contextCandidates) {
+  for (const [name, count] of contextCandidates) {
+    if (count < MIN_SEED_OCCURRENCES) continue;
     if (!isSeedableCharacterName(name)) continue;
     if (alreadyKnown(name)) continue;
     await createCharacter(name, "unknown", []);
