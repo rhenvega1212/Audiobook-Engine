@@ -75,6 +75,7 @@ For each, provide:
 
 Rules:
 - Only include people who participate in scenes — speaking or acting. Exclude place names, book titles, and people mentioned only in passing ("she read about Napoleon").
+- Exclude anything that is not a person, even if it's capitalized and looks name-shaped: cities/regions ("Chicago," "Western Europe"), wineries/wine or grape varieties ("Domaine Chandon," "Nebbiolo"), brand names ("Diet Coke"), songs/albums/shows in quotes ("Thrift Shop"), and real-world musicians or celebrities referenced/quoted/sung rather than present as a character ("Gloria Gaynor," "Tony Bennett," "Stephen Stills was singing...").
 - Exclude one-off unnamed roles ("a man", "the waiter", "a voice").
 - Merge duplicates: a first name and full name for the same person is ONE entry (put the short form in aliases).
 - When unsure whether someone is an active character, omit them — false negatives are better than junk cast rows.
