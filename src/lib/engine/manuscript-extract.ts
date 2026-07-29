@@ -1,5 +1,6 @@
 import mammoth from "mammoth";
 import { isChapterHeadingText } from "@/lib/books/book-chapters";
+import { endsInsideUnclosedQuote } from "./quote-spans";
 
 export type ManuscriptBlockKind = "heading" | "paragraph" | "list";
 
@@ -67,6 +68,60 @@ export function extractBlocksFromHtml(html: string): ManuscriptBlock[] {
   return blocks;
 }
 
+/** Safety cap on consecutive merges — a genuinely malformed document with a
+ *  stray unmatched quote mark should not swallow the rest of the chapter. */
+const MAX_UNCLOSED_QUOTE_MERGE_SPAN = 3;
+
+/**
+ * Join paragraph blocks where a source paragraph break landed mid-quote.
+ *
+ * Some Word documents (notably ones converted from a page-numbered PDF)
+ * insert a real paragraph break at every visual line, including in the
+ * middle of a sentence or a quote. When that happens, quote-span parsing
+ * (which only looks within a single paragraph) sees an opener with no
+ * closer on one side and a closer with no opener on the other — both sides
+ * silently fall back to narration instead of being read as one dialogue
+ * line. Rejoining paragraphs when the break happened inside an open quote
+ * fixes this before segmentation ever runs.
+ */
+export function mergeUnclosedQuoteBlocks(
+  blocks: ManuscriptBlock[]
+): ManuscriptBlock[] {
+  const merged: ManuscriptBlock[] = [];
+  let i = 0;
+
+  while (i < blocks.length) {
+    const block = blocks[i]!;
+    if (block.kind !== "paragraph" || !endsInsideUnclosedQuote(block.text)) {
+      merged.push(block);
+      i++;
+      continue;
+    }
+
+    let combinedText = block.text;
+    let j = i + 1;
+    let mergedCount = 0;
+    while (
+      j < blocks.length &&
+      blocks[j]!.kind === "paragraph" &&
+      mergedCount < MAX_UNCLOSED_QUOTE_MERGE_SPAN
+    ) {
+      combinedText = `${combinedText} ${blocks[j]!.text}`;
+      mergedCount++;
+      if (!endsInsideUnclosedQuote(combinedText)) {
+        j++;
+        break;
+      }
+      j++;
+    }
+
+    merged.push({ ...block, text: combinedText });
+    i = j;
+  }
+
+  return merged;
+}
+
 /** True when a docx block should start a new chapter in the studio. */
 export function isLikelyChapterBlock(block: ManuscriptBlock): boolean {
   const t = block.text.trim();
@@ -110,6 +165,8 @@ export async function extractManuscriptBlocks(
   if (blocks.length < Math.max(1, rawBlocks.length * 0.85)) {
     blocks = rawBlocks;
   }
+
+  blocks = mergeUnclosedQuoteBlocks(blocks);
 
   const chapterParagraphNums = new Set<number>();
   blocks.forEach((block, i) => {

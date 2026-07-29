@@ -86,6 +86,48 @@ export function findQuoteSpans(text: string): QuoteSpan[] {
   return spans;
 }
 
+/**
+ * True when the text ends while still "inside" an unclosed quote — e.g. a
+ * source document paragraph break landed mid-quote (common when a Word doc
+ * was generated from a page-numbered PDF, where every visual line break can
+ * become its own paragraph). Callers use this to detect when a paragraph
+ * should be joined with the next one before segmentation runs, since
+ * findQuoteSpans/segmentParagraphByQuotes treat an opener with no closer in
+ * the same text as not a quote at all — silently dropping the dialogue into
+ * narration on both sides of the break.
+ */
+export function endsInsideUnclosedQuote(text: string): boolean {
+  let opener: QuoteChar | null = null;
+  let i = 0;
+
+  while (i < text.length) {
+    const ch = text[i] as QuoteChar;
+
+    if (!opener) {
+      if (OPENERS.has(ch)) opener = ch;
+      i++;
+      continue;
+    }
+
+    if (matchesCloser(opener, ch)) {
+      if (
+        (ch === "'" || ch === "’" || ch === "‘") &&
+        i > 0 &&
+        i + 1 < text.length &&
+        isWordChar(text[i - 1]!) &&
+        isWordChar(text[i + 1]!)
+      ) {
+        i++;
+        continue;
+      }
+      opener = null;
+    }
+    i++;
+  }
+
+  return opener !== null;
+}
+
 /** True when [start, end) cuts through quoted dialogue without selecting all of it. */
 export function isSplitInsideQuote(text: string, start: number, end: number): boolean {
   if (start < 0 || end > text.length || start >= end) return false;
