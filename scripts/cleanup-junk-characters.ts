@@ -26,10 +26,13 @@ async function main() {
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
   const admin = createClient(supabaseUrl, serviceKey);
 
+  const seriesName =
+    process.argv[2]?.trim() || "Wine Lover's Mysteries";
+
   const { data: series, error: seriesErr } = await admin
     .from("series")
     .select("id, name")
-    .eq("name", "Wine Lover's Mysteries")
+    .eq("name", seriesName)
     .single();
 
   if (seriesErr || !series) {

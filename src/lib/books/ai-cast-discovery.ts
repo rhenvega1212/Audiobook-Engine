@@ -6,6 +6,8 @@
  * the roster is populated BEFORE attribution runs.
  */
 
+import { isJunkCharacterName } from "@/lib/engine/unknown-speaker";
+
 export type DiscoveredCharacter = {
   canonical_name: string;
   gender: "male" | "female" | "unknown";
@@ -102,7 +104,7 @@ function parseCastJson(text: string): DiscoveredCharacter[] {
             ? c.aliases.map((a) => String(a).trim()).filter(Boolean)
             : [],
         }))
-        .filter((c) => c.canonical_name.length > 0);
+        .filter((c) => c.canonical_name.length > 0 && !isJunkCharacterName(c.canonical_name));
     } catch {
       return null;
     }

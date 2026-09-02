@@ -642,8 +642,9 @@ export function processManuscriptFromParagraphs(
         recentDialogueCount = 0;
       } else if (line.speaker === "UNKNOWN") {
         for (const m of line.line.matchAll(NAME_RE)) {
-          if (!findCharacter(m[1]!, roster)) {
-            detectedUnknownSpeakers.add(m[1]!);
+          const candidate = m[1]!;
+          if (!findCharacter(candidate, roster) && !isJunkCharacterName(candidate)) {
+            detectedUnknownSpeakers.add(candidate);
           }
         }
       }
